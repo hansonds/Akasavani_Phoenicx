@@ -556,7 +556,7 @@ private fun VolumeRow() {
 private fun EvenSoundRow() {
     val ctx = LocalContext.current
     var mode by remember {
-        mutableIntStateOf(if (Leveler.supported) Prefs.levelMode(ctx) else Leveler.MODE_OFF)
+        mutableIntStateOf(Prefs.levelMode(ctx))
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
@@ -567,7 +567,6 @@ private fun EvenSoundRow() {
             Text("Even sound", color = Palette.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
             Text(
                 when {
-                    !Leveler.supported -> "Needs Android 9+"
                     mode == Leveler.MODE_OFF -> "Original volume"
                     mode == Leveler.MODE_NORMAL -> "Gentle levelling"
                     else -> "Ads = programme level"
@@ -586,9 +585,7 @@ private fun EvenSoundRow() {
                     label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(bg)
                         .clickable {
-                            if (!Leveler.supported) {
-                                toast(ctx, "Even sound needs Android 9 or newer")
-                            } else if (i != mode) {
+                            if (i != mode) {
                                 mode = i
                                 Prefs.setLevelMode(ctx, i)
                                 RadioService.levelChanged(ctx)

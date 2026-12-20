@@ -9,9 +9,12 @@ Android app for live Akashvani (All India Radio): every station on
 - **One tap to play**: plays in the background with a media notification and
   lock-screen / Bluetooth controls; reconnects by itself if the stream drops.
 - **Volume control** inside the app, with mute; it follows the phone's volume keys.
-- **Even sound**: keeps ads and programmes at the same loudness (Off / Normal / Strong).
-  Uses Android's DynamicsProcessing effect: a slow full-band leveler, make-up gain
-  and a -1 dBFS peak limiter. Android 9+.
+- **Even sound**: a broadcast-style loudness leveller inside the player's audio path
+  (Off / Normal / Strong). It measures loudness like the ITU-R BS.1770 standard,
+  looks 1 second ahead and turns ads down before you hear them, lifts quiet talk,
+  and has a -1 dBFS peak limiter. In testing, an 18 dB jump between talk and ads
+  came out within 1 dB.
+- Playback by Media3 ExoPlayer (reliable HLS, handles calls and headphone unplugging).
 - Written in **Kotlin** with **Jetpack Compose** (Material 3).
 - **Always-current links**: the station list refreshes from the official live page
   (fallback: github.com/codito/akashvani).

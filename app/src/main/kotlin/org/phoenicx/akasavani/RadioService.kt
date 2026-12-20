@@ -5,26 +5,31 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.media.MediaMetadata
-import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.PowerManager
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -46,7 +51,7 @@ object PlayerState {
     val ui: StateFlow<PlayerUi> = mutable
 }
 
-/** Plays one live stream in the background with Even sound attached. */
+/** Plays one live stream in the background (Media3 ExoPlayer) with Even sound in the audio path. */
 class RadioService : Service() {
 
     companion object {
@@ -76,31 +81,22 @@ class RadioService : Service() {
         fun stop(c: Context) = send(c, Intent(c, RadioService::class.java).setAction(ACTION_STOP))
 
         fun levelChanged(c: Context) {
-            if (PlayerState.ui.value.status != Status.IDLE) {
+            if (PlayerState.ui.value.active) {
                 send(c, Intent(c, RadioService::class.java).setAction(ACTION_LEVEL))
             }
         }
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private var player: MediaPlayer? = null
-    private val leveler = Leveler()
+    private var player: ExoPlayer? = null
+    private val loudness = LoudnessProcessor()
     private lateinit var session: MediaSession
-    private lateinit var audio: AudioManager
-    private var focusRequest: AudioFocusRequest? = null
-    private var wifiLock: WifiManager.WifiLock? = null
     private var retries = 0
-    private var noisyRegistered = false
-    private var pausedForFocus = false
 
     private var curName = ""
     private var curSub = ""
     private var curKey = ""
     private var curUrl = ""
-
-    private val noisy = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = stopPlayback()
-    }
 
     private val retryRunnable = Runnable { startStream() }
 
@@ -108,11 +104,6 @@ class RadioService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        audio = getSystemService(AUDIO_SERVICE) as AudioManager
-        val wm = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager
-        @Suppress("DEPRECATION")
-        wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "akasavani:radio")
-            ?.apply { setReferenceCounted(false) }
         createChannel()
         session = MediaSession(this, "AkasavaniPhoenicx").apply {
             setCallback(object : MediaSession.Callback() {
@@ -136,7 +127,7 @@ class RadioService : Service() {
             )
             ACTION_STOP -> stopPlayback()
             ACTION_TOGGLE -> if (PlayerState.ui.value.active) stopPlayback() else resumeLast()
-            ACTION_LEVEL -> player?.let { leveler.apply(it.audioSessionId, Prefs.levelMode(this)) }
+            ACTION_LEVEL -> loudness.mode = Prefs.levelMode(this)
             else -> if (PlayerState.ui.value.status == Status.IDLE) stopPlayback()
         }
         return START_NOT_STICKY
@@ -158,56 +149,88 @@ class RadioService : Service() {
         curName = name; curSub = sub; curKey = key; curUrl = url
         retries = 0
         Prefs.setLastStation(this, key)
-        if (!requestFocus()) {
-            setState(Status.ERROR, "Audio is busy (call in progress?)")
-            return
-        }
-        registerNoisy()
-        wifiLock?.acquire()
         startStream()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildPlayer(): ExoPlayer {
+        val processor = loudness
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf<AudioProcessor>(processor))
+                .build()
+        }
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AkasavaniPhoenicx/2.1")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(20000)
+        val p = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true,   // handle audio focus: pause for calls, duck for navigation
+            )
+            .setHandleAudioBecomingNoisy(true)   // stop when headphones are unplugged
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) = refreshState()
+            override fun onIsPlayingChanged(isPlaying: Boolean) = refreshState()
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = refreshState()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                ) {
+                    main.post { stopPlayback() }
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    // Fell behind the live edge (for example after a call): jump to live.
+                    p.seekToDefaultPosition()
+                    p.prepare()
+                    return
+                }
+                scheduleRetry("Stream error")
+            }
+        })
+        return p
+    }
+
+    private fun refreshState() {
+        val p = player ?: return
+        when {
+            p.playbackState == Player.STATE_ENDED -> scheduleRetry("Stream ended")
+            p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ->
+                setState(Status.BUFFERING, "Paused for call")
+            p.isPlaying -> {
+                retries = 0
+                setState(Status.PLAYING)
+            }
+            p.playbackState == Player.STATE_BUFFERING -> setState(Status.BUFFERING)
+        }
     }
 
     private fun startStream() {
         main.removeCallbacks(retryRunnable)
         try {
-            val mp = player ?: MediaPlayer().also { p ->
-                p.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                p.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-                p.setOnPreparedListener { m ->
-                    leveler.apply(m.audioSessionId, Prefs.levelMode(this))
-                    m.start()
-                    retries = 0
-                    setState(Status.PLAYING)
-                }
-                p.setOnErrorListener { _, what, extra ->
-                    scheduleRetry("Stream error ($what/$extra)")
-                    true
-                }
-                // A live stream should never "finish": reconnect.
-                p.setOnCompletionListener { scheduleRetry("Stream ended") }
-                p.setOnInfoListener { _, what, _ ->
-                    when (what) {
-                        MediaPlayer.MEDIA_INFO_BUFFERING_START -> setState(Status.BUFFERING)
-                        MediaPlayer.MEDIA_INFO_BUFFERING_END -> setState(Status.PLAYING)
-                    }
-                    false
-                }
-                // Attach Even sound as early as possible on this session.
-                leveler.apply(p.audioSessionId, Prefs.levelMode(this))
-                player = p
-            }
-            mp.reset()
-            mp.setDataSource(
-                this, Uri.parse(curUrl),
-                mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 14) AkasavaniPhoenicx/2.0")
-            )
+            loudness.mode = Prefs.levelMode(this)
+            val p = player ?: buildPlayer().also { player = it }
+            val item = MediaItem.Builder().setUri(curUrl).apply {
+                if (curUrl.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8)
+            }.build()
             setState(Status.BUFFERING)
-            mp.prepareAsync()
+            p.setMediaItem(item)
+            p.prepare()
+            p.playWhenReady = true
         } catch (e: Exception) {
             scheduleRetry("Cannot open stream")
         }
@@ -217,7 +240,7 @@ class RadioService : Service() {
         if (PlayerState.ui.value.status == Status.IDLE) return
         if (retries >= MAX_RETRIES) {
             setState(Status.ERROR, "$why – station may be off air")
-            releasePlayer()
+            player?.stop()
             return
         }
         retries++
@@ -229,20 +252,13 @@ class RadioService : Service() {
     private fun stopPlayback() {
         main.removeCallbacks(retryRunnable)
         releasePlayer()
-        abandonFocus()
-        unregisterNoisy()
-        wifiLock?.let { if (it.isHeld) it.release() }
         setState(Status.IDLE)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun releasePlayer() {
-        leveler.release()
-        player?.let {
-            runCatching { it.reset() }
-            it.release()
-        }
+        player?.release()
         player = null
     }
 
@@ -253,60 +269,6 @@ class RadioService : Service() {
             (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)
                 ?.notify(NOTIF_ID, buildNotification())
         }
-    }
-
-    // ---- audio focus -------------------------------------------------------
-    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (player == null && !pausedForFocus) return@OnAudioFocusChangeListener
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> stopPlayback()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                // Phone call etc. Live radio cannot pause, so drop the stream.
-                pausedForFocus = true
-                main.removeCallbacks(retryRunnable)
-                releasePlayer()
-                setState(Status.BUFFERING, "Paused for call")
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player?.setVolume(0.3f, 0.3f)
-            AudioManager.AUDIOFOCUS_GAIN -> if (pausedForFocus) {
-                pausedForFocus = false
-                startStream()
-            } else {
-                player?.setVolume(1f, 1f)
-            }
-        }
-    }
-
-    private fun requestFocus(): Boolean {
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-            )
-            .setOnAudioFocusChangeListener(focusListener)
-            .build()
-        focusRequest = req
-        return audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    private fun abandonFocus() {
-        pausedForFocus = false
-        focusRequest?.let { audio.abandonAudioFocusRequest(it) }
-    }
-
-    private fun registerNoisy() {
-        if (noisyRegistered) return
-        val f = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, f, RECEIVER_NOT_EXPORTED)
-        else registerReceiver(noisy, f)
-        noisyRegistered = true
-    }
-
-    private fun unregisterNoisy() {
-        if (!noisyRegistered) return
-        runCatching { unregisterReceiver(noisy) }
-        noisyRegistered = false
     }
 
     // ---- media session + notification ------------------------------------
@@ -404,9 +366,6 @@ class RadioService : Service() {
     override fun onDestroy() {
         main.removeCallbacks(retryRunnable)
         releasePlayer()
-        abandonFocus()
-        unregisterNoisy()
-        wifiLock?.let { if (it.isHeld) it.release() }
         session.release()
         PlayerState.mutable.value = PlayerState.ui.value.copy(status = Status.IDLE, message = "")
         super.onDestroy()

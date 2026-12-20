@@ -14,7 +14,7 @@ android {
         targetSdk 34
         // CI passes its run number, so every build can install over the last one.
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger() + 10)
-        versionName '2.0.0'
+        versionName '2.1.0'
     }
 
     signingConfigs {
@@ -70,4 +70,6 @@ dependencies {
     implementation 'androidx.compose.foundation:foundation'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
 }
