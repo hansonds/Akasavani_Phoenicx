@@ -37,17 +37,18 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon
+        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
 
       - name: Rename APK
         run: |
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk out/AkasavaniPhoenicx.apk
+          cp app/build/outputs/bundle/release/app-release.aab out/AkasavaniPhoenicx.aab
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AkasavaniPhoenicx-apk
-          path: out/AkasavaniPhoenicx.apk
+          name: AkasavaniPhoenicx
+          path: out/
 
       - name: Publish release (only for builds signed with the permanent key)
         if: env.SIGNING_KEYSTORE_PATH != ''
@@ -56,7 +57,10 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: AKASAVANI PHOENICX build ${{ github.run_number }}
           body: |
-            Install AkasavaniPhoenicx.apk on your phone. It updates the app already installed.
+            **AkasavaniPhoenicx.apk**: install on your phone. It updates the app already installed.
+            **AkasavaniPhoenicx.aab**: Android App Bundle for Google Play / app stores.
             Commit: ${{ github.sha }}
-          files: out/AkasavaniPhoenicx.apk
+          files: |
+            out/AkasavaniPhoenicx.apk
+            out/AkasavaniPhoenicx.aab
           make_latest: true
