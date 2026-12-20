@@ -12,6 +12,7 @@ Android app for live Akashvani (All India Radio): every station on
 - **Even sound**: keeps ads and programmes at the same loudness (Off / Normal / Strong).
   Uses Android's DynamicsProcessing effect: a slow full-band leveler, make-up gain
   and a -1 dBFS peak limiter. Android 9+.
+- Written in **Kotlin** with **Jetpack Compose** (Material 3).
 - **Always-current links**: the station list refreshes from the official live page
   (fallback: github.com/codito/akashvani).
 
