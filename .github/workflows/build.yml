@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -45,3 +48,15 @@ jobs:
         with:
           name: AkasavaniPhoenicx-apk
           path: out/AkasavaniPhoenicx.apk
+
+      - name: Publish release (only for builds signed with the permanent key)
+        if: env.SIGNING_KEYSTORE_PATH != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: AKASAVANI PHOENICX build ${{ github.run_number }}
+          body: |
+            Install AkasavaniPhoenicx.apk on your phone. It updates the app already installed.
+            Commit: ${{ github.sha }}
+          files: out/AkasavaniPhoenicx.apk
+          make_latest: true

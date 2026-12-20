@@ -17,7 +17,8 @@ Android app for live Akashvani (All India Radio): every station on
   (fallback: github.com/codito/akashvani).
 
 ## Download
-GitHub Actions builds `AkasavaniPhoenicx.apk` on every push:
+Latest APK: [Releases → latest](https://github.com/hansonds/Akasavani_Phoenicx/releases/latest).
+Every push also builds `AkasavaniPhoenicx.apk` in GitHub Actions:
 Actions → latest "Build APK" run → Artifacts.
 
 Unofficial app. Streams belong to Prasar Bharati / Akashvani.
