@@ -62,7 +62,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -171,8 +171,11 @@ fun AkasavaniApp() {
     val current: Station? = byKey[player.key] ?: byKey[Prefs.lastStation(ctx)]
 
     val onToggle: () -> Unit = {
-        if (player.active) RadioService.stop(ctx)
-        else (current ?: shown.firstOrNull())?.let { RadioService.play(ctx, it) }
+        when {
+            player.active -> RadioService.toggle(ctx)                       // pause
+            player.status == Status.PAUSED && current?.key == player.key -> RadioService.toggle(ctx)
+            else -> (current ?: shown.firstOrNull())?.let { RadioService.play(ctx, it) }
+        }
     }
 
     BackHandler(enabled = showSettings) { showSettings = false }
@@ -499,6 +502,10 @@ private fun StatusLine(ui: PlayerUi, current: Station?) {
         Status.ERROR -> buildAnnotatedString {
             withStyle(SpanStyle(color = Palette.Live)) { append(ui.message) }
         }
+        Status.PAUSED -> buildAnnotatedString {
+            withStyle(SpanStyle(color = Palette.Gold, fontWeight = FontWeight.Bold)) { append("❚❚ PAUSED") }
+            append("   tap play to continue")
+        }
         Status.IDLE -> buildAnnotatedString {
             append(if (current == null) "Tap any station to start listening" else "Stopped • tap play to listen")
         }
@@ -518,8 +525,8 @@ private fun PlayButton(ui: PlayerUi, onToggle: () -> Unit) {
             CircularProgressIndicator(color = Palette.OnGold, strokeWidth = 3.dp, modifier = Modifier.size(30.dp))
         } else {
             Icon(
-                if (ui.active) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                if (ui.active) "Stop" else "Play",
+                if (ui.active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                if (ui.active) "Pause" else "Play",
                 tint = Palette.OnGold, modifier = Modifier.size(38.dp),
             )
         }

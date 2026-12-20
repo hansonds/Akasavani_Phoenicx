@@ -19,6 +19,7 @@ Android app for live Akashvani (All India Radio): every station on
 - Smooth look-ahead peak limiter, no time-stretching of live audio, large network buffer.
 - **Settings** page (gear icon) for Even sound, Clear voice and station-list update, so nothing changes by accident.
 - Big, easy volume control with − / + buttons.
+- **Lock-screen player**: colourful station artwork, Volume − / Play-Pause / Volume + right on the lock screen and in the notification; Pause keeps the player there.
 - Playback by Media3 ExoPlayer (reliable HLS, handles calls and headphone unplugging).
 - Written in **Kotlin** with **Jetpack Compose** (Material 3).
 - **Always-current links**: the station list refreshes from the official live page

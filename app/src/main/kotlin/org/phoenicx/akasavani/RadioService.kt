@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -35,7 +37,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-enum class Status { IDLE, BUFFERING, PLAYING, ERROR }
+enum class Status { IDLE, BUFFERING, PLAYING, PAUSED, ERROR }
 
 data class PlayerUi(
     val status: Status = Status.IDLE,
@@ -61,6 +63,10 @@ class RadioService : Service() {
         const val ACTION_STOP = "org.phoenicx.akasavani.STOP"
         const val ACTION_TOGGLE = "org.phoenicx.akasavani.TOGGLE"
         const val ACTION_LEVEL = "org.phoenicx.akasavani.LEVEL"
+        const val ACTION_VOL_UP = "org.phoenicx.akasavani.VOL_UP"
+        const val ACTION_VOL_DOWN = "org.phoenicx.akasavani.VOL_DOWN"
+        private const val CUSTOM_VOL_UP = "vol_up"
+        private const val CUSTOM_VOL_DOWN = "vol_down"
         const val EXTRA_NAME = "name"
         const val EXTRA_URL = "url"
         const val EXTRA_SUB = "sub"
@@ -81,6 +87,9 @@ class RadioService : Service() {
         )
 
         fun stop(c: Context) = send(c, Intent(c, RadioService::class.java).setAction(ACTION_STOP))
+
+        /** Pause if playing, continue if paused. */
+        fun toggle(c: Context) = send(c, Intent(c, RadioService::class.java).setAction(ACTION_TOGGLE))
 
         fun soundSettingsChanged(c: Context) {
             if (PlayerState.ui.value.active) {
@@ -110,8 +119,14 @@ class RadioService : Service() {
         session = MediaSession(this, "AkasavaniPhoenicx").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = resumeLast()
-                override fun onPause() = stopPlayback()
+                override fun onPause() = pausePlayback()
                 override fun onStop() = stopPlayback()
+                override fun onCustomAction(action: String, extras: android.os.Bundle?) {
+                    when (action) {
+                        CUSTOM_VOL_UP -> changeVolume(AudioManager.ADJUST_RAISE)
+                        CUSTOM_VOL_DOWN -> changeVolume(AudioManager.ADJUST_LOWER)
+                    }
+                }
             })
             isActive = true
         }
@@ -128,7 +143,9 @@ class RadioService : Service() {
                 intent.getStringExtra(EXTRA_URL).orEmpty()
             )
             ACTION_STOP -> stopPlayback()
-            ACTION_TOGGLE -> if (PlayerState.ui.value.active) stopPlayback() else resumeLast()
+            ACTION_TOGGLE -> if (PlayerState.ui.value.active) pausePlayback() else resumeLast()
+            ACTION_VOL_UP -> changeVolume(AudioManager.ADJUST_RAISE)
+            ACTION_VOL_DOWN -> changeVolume(AudioManager.ADJUST_LOWER)
             ACTION_LEVEL -> applySoundSettings()
             else -> if (PlayerState.ui.value.status == Status.IDLE) stopPlayback()
         }
@@ -201,7 +218,7 @@ class RadioService : Service() {
                 if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
                 ) {
-                    main.post { stopPlayback() }
+                    main.post { pausePlayback() }
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -279,6 +296,26 @@ class RadioService : Service() {
         main.postDelayed(retryRunnable, minOf(2000L * retries, 8000L))
     }
 
+    /**
+     * Pause: the radio stops but the player stays on the lock screen and in
+     * the notification, ready to continue with one tap. Live radio cannot
+     * really pause, so "play" reconnects to the live broadcast.
+     */
+    private fun pausePlayback() {
+        main.removeCallbacks(retryRunnable)
+        player?.let {
+            it.playWhenReady = false
+            it.stop()
+        }
+        setState(Status.PAUSED)
+    }
+
+    /** Volume buttons on the lock screen / notification: one step, with the phone's volume bar shown. */
+    private fun changeVolume(direction: Int) {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    }
+
     private fun stopPlayback() {
         main.removeCallbacks(retryRunnable)
         releasePlayer()
@@ -307,6 +344,7 @@ class RadioService : Service() {
         val ps = when (ui.status) {
             Status.PLAYING -> PlaybackState.STATE_PLAYING
             Status.BUFFERING -> PlaybackState.STATE_BUFFERING
+            Status.PAUSED -> PlaybackState.STATE_PAUSED
             Status.ERROR -> PlaybackState.STATE_ERROR
             Status.IDLE -> PlaybackState.STATE_STOPPED
         }
@@ -316,15 +354,33 @@ class RadioService : Service() {
                     PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
             )
             .setState(ps, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+            // Shown as the two side buttons of the lock-screen player: [Vol -]  [Play/Pause]  [Vol +]
+            .addCustomAction(
+                PlaybackState.CustomAction.Builder(CUSTOM_VOL_DOWN, "Volume down", R.drawable.ic_vol_down).build()
+            )
+            .addCustomAction(
+                PlaybackState.CustomAction.Builder(CUSTOM_VOL_UP, "Volume up", R.drawable.ic_vol_up).build()
+            )
         if (ui.status == Status.ERROR) b.setErrorMessage(ui.message)
         session.setPlaybackState(b.build())
+        val art = artwork()
         session.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, curName)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, curName)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, curSub)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, "Akashvani live")
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, curSub)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, "AKASAVANI PHOENICX • Live")
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+                .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, art)
                 .build()
         )
+    }
+
+    private fun artwork(): Bitmap {
+        val st = StationRepo.get(this).firstOrNull { it.key == curKey }
+        return Artwork.forStation(curName.ifEmpty { "Akashvani" }, st?.state.orEmpty())
     }
 
     private fun createChannel() {
@@ -350,6 +406,7 @@ class RadioService : Service() {
         val text = when (ui.status) {
             Status.PLAYING -> "Live • Even sound: ${Leveler.label(Prefs.levelMode(this))}"
             Status.BUFFERING -> ui.message.ifEmpty { "Connecting…" }
+            Status.PAUSED -> "Paused • tap play to continue"
             Status.ERROR -> ui.message
             Status.IDLE -> "Stopped"
         }
@@ -359,31 +416,32 @@ class RadioService : Service() {
             .setContentTitle(curName.ifEmpty { getString(R.string.app_name) })
             .setContentText(text)
             .setContentIntent(content)
-            .setOngoing(active)
+            .setOngoing(ui.status != Status.IDLE)
             .setShowWhen(false)
+            .setLargeIcon(artwork())
+            .setColorized(true)
+            .setColor(0xFFFFB020.toInt())
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
+            .addAction(action(R.drawable.ic_vol_down, "Volume down", ACTION_VOL_DOWN, 3))
             .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(
-                        this, if (active) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-                    ),
-                    if (active) "Stop" else "Play", servicePi(ACTION_TOGGLE, 1)
-                ).build()
+                action(
+                    if (active) R.drawable.ic_pause else R.drawable.ic_play,
+                    if (active) "Pause" else "Play", ACTION_TOGGLE, 1
+                )
             )
-            .addAction(
-                Notification.Action.Builder(
-                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
-                    "Close", servicePi(ACTION_STOP, 2)
-                ).build()
-            )
+            .addAction(action(R.drawable.ic_vol_up, "Volume up", ACTION_VOL_UP, 4))
+            .addAction(action(R.drawable.ic_close, "Close", ACTION_STOP, 2))
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
-                    .setShowActionsInCompactView(0, 1)
+                    .setShowActionsInCompactView(0, 1, 2)
             )
             .build()
     }
+
+    private fun action(icon: Int, title: String, act: String, req: Int) =
+        Notification.Action.Builder(Icon.createWithResource(this, icon), title, servicePi(act, req)).build()
 
     private fun startForegroundCompat(n: Notification) {
         if (Build.VERSION.SDK_INT >= 29) {
