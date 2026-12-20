@@ -27,6 +27,16 @@ data class Station(
     val isNational: Boolean
         get() = state.equals("NATIONAL", true) || name.lowercase(Locale.ROOT).contains("news")
 
+    /** Band shown in the Malayalam tab. */
+    val malayalamBand: String
+        get() = when {
+            key in MALAYALAM_FM -> "FM"
+            key in MALAYALAM_AM -> "AM"
+            !state.equals("KERALA", true) && !state.equals("LAKSHADWEEP", true) -> "National"
+            isFm -> "FM"
+            else -> "AM"
+        }
+
     val subtitle: String
         get() {
             val st = titleCase(state)
@@ -57,6 +67,14 @@ data class Station(
         .put("id", id).put("name", name).put("url", url).put("state", state).put("lang", lang)
 
     companion object {
+        private val MALAYALAM_FM = setOf(
+            "fmrainbowkochi", "akashvanikozhikoderealfm", "vbmalayalam", "akashvanikochi",
+            "akashvanidevikulam", "akashvanikannur", "akashvanimanjeri",
+        )
+        private val MALAYALAM_AM = setOf(
+            "akashvanikerala", "akashvanicalicut", "akashvanithrissur", "akashvanikavaratti",
+        )
+
         private fun titleCase(s: String): String {
             val b = StringBuilder()
             var up = true

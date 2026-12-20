@@ -5,7 +5,8 @@ Android app for live Akashvani (All India Radio): every station on
 
 ## Features
 - **All stations** (277): tabs for ★ Favourites, Malayalam, FM, National and All, with search.
-- **Favourites**: tap ☆ on any station. On first launch every Malayalam station is added.
+- **Favourites**: tap ☆ on any station; only stations you choose appear there.
+- **Malayalam** tab: every Malayalam AM and FM station, grouped into FM, AM and national channels.
 - **One tap to play**: plays in the background with a media notification and
   lock-screen / Bluetooth controls; reconnects by itself if the stream drops.
 - **Volume control** inside the app, with mute; it follows the phone's volume keys.

@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
-        Prefs.seedFavourites(this, StationRepo.get(this))
+        Prefs.undoAutoFavourites(this, StationRepo.get(this))
         askNotificationPermission()
         setContent {
             AkasavaniTheme { AkasavaniApp() }

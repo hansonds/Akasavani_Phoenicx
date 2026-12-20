@@ -4,13 +4,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 
-/** Favourites (in the order added), Even sound mode and last station. */
+/** Favourites (added only by the user, in the order added), Even sound mode and last station. */
 object Prefs {
     private const val FILE = "akasavani_phoenicx"
     private const val FAVS = "favs"
     private const val MODE = "level_mode"
     private const val LAST = "last_station"
     private const val SEEDED = "favs_seeded"
+    private const val AUTO_UNDONE = "auto_favs_undone"
 
     private fun sp(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -29,13 +30,20 @@ object Prefs {
         return favs
     }
 
-    /** First launch: put every Malayalam station in favourites. */
-    fun seedFavourites(c: Context, all: List<Station>) {
-        if (sp(c).getBoolean(SEEDED, false)) return
-        val favs = favourites(c).toMutableList()
-        all.filter { it.isMalayalam && it.key !in favs }.forEach { favs.add(it.key) }
-        saveFavs(c, favs)
-        sp(c).edit { putBoolean(SEEDED, true) }
+    /**
+     * Earlier versions filled Favourites with every Malayalam station on first
+     * launch. Favourites are the user's own choice, so remove that automatic
+     * list once, unless the user has changed it since.
+     */
+    fun undoAutoFavourites(c: Context, all: List<Station>) {
+        val p = sp(c)
+        if (p.getBoolean(AUTO_UNDONE, false)) return
+        if (p.getBoolean(SEEDED, false)) {
+            val auto = all.filter { it.isMalayalam }.map { it.key }.toSet()
+            val favs = favourites(c)
+            if (favs.isNotEmpty() && favs.toSet() == auto) saveFavs(c, emptyList())
+        }
+        p.edit { putBoolean(AUTO_UNDONE, true) }
     }
 
     fun levelMode(c: Context): Int = sp(c).getInt(MODE, Leveler.MODE_STRONG)

@@ -200,13 +200,14 @@ fun AkasavaniApp() {
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
                 ) {
-                    items(shown) { s ->
+                    val row: @Composable (Station) -> Unit = { s ->
                         val isCurrent = s.key == player.key && player.status != Status.IDLE
                         StationRow(
                             s = s,
                             fav = s.key in favSet,
                             isCurrent = isCurrent,
                             isPlaying = isCurrent && player.status == Status.PLAYING,
+                            badge = if (tab == 1) s.malayalamBand else null,
                             onPlay = { RadioService.play(ctx, s) },
                             onFav = {
                                 val before = s.key in favSet
@@ -214,6 +215,22 @@ fun AkasavaniApp() {
                                 toast(ctx, if (before) "Removed from favourites" else "Added to favourites")
                             },
                         )
+                    }
+                    if (tab == 1) {
+                        // Malayalam: every AM and FM station, grouped.
+                        listOf(
+                            "FM" to "FM stations",
+                            "AM" to "AM stations",
+                            "National" to "National channels in Malayalam",
+                        ).forEach { (band, title) ->
+                            val group = shown.filter { it.malayalamBand == band }
+                            if (group.isNotEmpty()) {
+                                item { SectionHeader(title, group.size) }
+                                items(group) { row(it) }
+                            }
+                        }
+                    } else {
+                        items(shown) { row(it) }
                     }
                 }
             }
@@ -317,6 +334,7 @@ private fun TabChip(label: String, count: Int, selected: Boolean, onClick: () ->
 @Composable
 private fun StationRow(
     s: Station, fav: Boolean, isCurrent: Boolean, isPlaying: Boolean,
+    badge: String? = null,
     onPlay: () -> Unit, onFav: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -336,7 +354,19 @@ private fun StationRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
-            Text(s.subtitle, color = Palette.Sub, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (badge != null && badge != "National") {
+                    Text(
+                        badge, color = if (badge == "FM") Palette.Gold else Color(0xFF7FB2FF),
+                        fontSize = 10.5.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .border(1.dp, (if (badge == "FM") Palette.Gold else Color(0xFF7FB2FF)).copy(alpha = 0.5f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                }
+                Text(s.subtitle, color = Palette.Sub, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         if (isCurrent) EqBars(isPlaying, Modifier.size(width = 20.dp, height = 18.dp))
         IconButton(onClick = onFav) {
@@ -346,6 +376,18 @@ private fun StationRow(
                 tint = if (fav) Palette.Gold else Palette.Sub,
             )
         }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title.uppercase(Locale.ROOT), color = Palette.Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Spacer(Modifier.width(8.dp))
+        Text("$count", color = Palette.Sub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
