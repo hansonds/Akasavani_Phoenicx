@@ -5,11 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.widget.Toast
-import androidx.compose.animation.animateColorAsState
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -47,25 +53,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,7 +108,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.phoenicx.akasavani.Leveler
 import org.phoenicx.akasavani.PlayerState
 import org.phoenicx.akasavani.PlayerUi
 import org.phoenicx.akasavani.Prefs
@@ -142,7 +143,7 @@ fun AkasavaniApp() {
     var favs by remember { mutableStateOf(Prefs.favourites(ctx)) }
     var tab by rememberSaveable { mutableIntStateOf(if (Prefs.favourites(ctx).isEmpty()) 1 else 0) }
     var query by rememberSaveable { mutableStateOf("") }
-    var showAbout by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     val player by PlayerState.ui.collectAsState()
 
     fun refresh(manual: Boolean) {
@@ -174,10 +175,16 @@ fun AkasavaniApp() {
         else (current ?: shown.firstOrNull())?.let { RadioService.play(ctx, it) }
     }
 
+    BackHandler(enabled = showSettings) { showSettings = false }
+    if (showSettings) {
+        SettingsScreen(onBack = { showSettings = false }, onRefresh = { refresh(true) })
+        return
+    }
+
     Scaffold(
         containerColor = Palette.Bg,
         topBar = {
-            Header(onRefresh = { refresh(true) }, onAbout = { showAbout = true })
+            Header(onSettings = { showSettings = true })
         },
         bottomBar = { PlayerPanel(player, current, onToggle) },
     ) { inner ->
@@ -237,12 +244,11 @@ fun AkasavaniApp() {
         }
     }
 
-    if (showAbout) AboutDialog { showAbout = false }
 }
 
 // ---------------------------------------------------------------- header ----
 @Composable
-private fun Header(onRefresh: () -> Unit, onAbout: () -> Unit) {
+private fun Header(onSettings: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(Palette.Bg).statusBarsPadding()
             .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 12.dp),
@@ -254,25 +260,23 @@ private fun Header(onRefresh: () -> Unit, onAbout: () -> Unit) {
                     withStyle(SpanStyle(color = Palette.Gold)) { append("AKASAVANI ") }
                     append("PHOENICX")
                 },
-                color = Palette.Text, fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
+                color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp,
             )
             Spacer(Modifier.height(4.dp))
-            Text("All India Radio • live & steady volume", color = Palette.Sub, fontSize = 12.5.sp)
+            Text("All India Radio • live", color = Palette.Sub, fontSize = 13.sp)
         }
-        RoundIconButton(Icons.Rounded.Refresh, "Update station list", onRefresh)
-        Spacer(Modifier.width(8.dp))
-        RoundIconButton(Icons.Rounded.Info, "About", onAbout)
+        RoundIconButton(Icons.Rounded.Settings, "Settings", onSettings)
     }
 }
 
 @Composable
 private fun RoundIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(42.dp).clip(CircleShape).background(Palette.Surface)
+        Modifier.size(46.dp).clip(CircleShape).background(Palette.Surface)
             .border(1.dp, Palette.Stroke, CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, desc, tint = Palette.Text, modifier = Modifier.size(22.dp))
+        Icon(icon, desc, tint = Palette.Text, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -343,14 +347,14 @@ private fun StationRow(
             .background(if (isCurrent) Palette.PlayingBg else Palette.Surface)
             .then(if (isCurrent) Modifier.border(1.dp, Palette.Gold.copy(alpha = 0.45f), shape) else Modifier)
             .clickable(onClick = onPlay)
-            .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(s, 46.dp)
+        Avatar(s, 50.dp)
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(
                 s.name, color = if (isCurrent) Palette.Gold else Palette.Text,
-                fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
@@ -365,7 +369,7 @@ private fun StationRow(
                     )
                     Spacer(Modifier.width(7.dp))
                 }
-                Text(s.subtitle, color = Palette.Sub, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(s.subtitle, color = Palette.Sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (isCurrent) EqBars(isPlaying, Modifier.size(width = 20.dp, height = 18.dp))
@@ -463,14 +467,14 @@ private fun PlayerPanel(ui: PlayerUi, current: Station?, onToggle: () -> Unit) {
             .background(Brush.verticalGradient(listOf(Palette.Surface2, Palette.Surface)))
             .border(BorderStroke(1.dp, Palette.Stroke), shape)
             .navigationBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(current, 52.dp)
+            Avatar(current, 56.dp)
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(
                     current?.name ?: ui.name.ifEmpty { "Pick a station" },
-                    color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    color = Palette.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(5.dp))
@@ -478,9 +482,8 @@ private fun PlayerPanel(ui: PlayerUi, current: Station?, onToggle: () -> Unit) {
             }
             PlayButton(ui, onToggle)
         }
-        Spacer(Modifier.height(10.dp))
-        VolumeRow()
-        EvenSoundRow()
+        Spacer(Modifier.height(16.dp))
+        VolumeControl()
     }
 }
 
@@ -506,7 +509,7 @@ private fun StatusLine(ui: PlayerUi, current: Station?) {
 @Composable
 private fun PlayButton(ui: PlayerUi, onToggle: () -> Unit) {
     Box(
-        Modifier.size(60.dp).shadow(8.dp, CircleShape).clip(CircleShape)
+        Modifier.size(68.dp).shadow(8.dp, CircleShape).clip(CircleShape)
             .background(Brush.linearGradient(listOf(Palette.GoldLight, Palette.Orange)))
             .clickable(onClick = onToggle),
         contentAlignment = Alignment.Center,
@@ -517,21 +520,24 @@ private fun PlayButton(ui: PlayerUi, onToggle: () -> Unit) {
             Icon(
                 if (ui.active) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                 if (ui.active) "Stop" else "Play",
-                tint = Palette.OnGold, modifier = Modifier.size(34.dp),
+                tint = Palette.OnGold, modifier = Modifier.size(38.dp),
             )
         }
     }
 }
 
+/**
+ * Big, easy volume control: large minus and plus buttons and a thick bar
+ * that can be tapped or dragged. It sets the phone's media volume, so it
+ * follows the volume keys too.
+ */
 @Composable
-private fun VolumeRow() {
+private fun VolumeControl() {
     val ctx = LocalContext.current
     val audio = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val max = remember { audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
     var vol by remember { mutableIntStateOf(audio.getStreamVolume(AudioManager.STREAM_MUSIC)) }
-    var beforeMute by remember { mutableIntStateOf(-1) }
 
-    // Follow the phone's volume keys and other apps.
     DisposableEffect(Unit) {
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
@@ -554,128 +560,58 @@ private fun VolumeRow() {
     }
 
     val pct = (vol * 100f / max).roundToInt()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = {
-            if (vol > 0) {
-                beforeMute = vol
-                setVol(0)
-            } else {
-                setVol(if (beforeMute > 0) beforeMute else max / 2)
-            }
-        }) {
+    val frac by animateFloatAsState(vol.toFloat() / max, label = "vol")
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Palette.Bg.copy(alpha = 0.55f))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
             Icon(
                 when {
                     vol == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
                     pct < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
                     else -> Icons.AutoMirrored.Rounded.VolumeUp
                 },
-                if (vol == 0) "Unmute" else "Mute",
-                tint = if (vol == 0) Palette.Live else Palette.Sub,
+                null, tint = if (vol == 0) Palette.Live else Palette.Gold, modifier = Modifier.size(20.dp),
             )
+            Spacer(Modifier.width(8.dp))
+            Text("Volume", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(if (vol == 0) "Muted" else "$pct%", color = if (vol == 0) Palette.Live else Palette.Text,
+                fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
-        Slider(
-            value = vol.toFloat(),
-            onValueChange = { setVol(it.roundToInt()) },
-            valueRange = 0f..max.toFloat(),
-            steps = (max - 1).coerceAtLeast(0),
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Palette.Gold,
-                inactiveTrackColor = Palette.Track,
-                activeTickColor = Color.Transparent,
-                inactiveTickColor = Color.Transparent,
-            ),
-        )
-        Text(
-            "$pct%", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End, modifier = Modifier.width(48.dp),
-        )
-    }
-}
-
-@Composable
-private fun EvenSoundRow() {
-    val ctx = LocalContext.current
-    var mode by remember {
-        mutableIntStateOf(Prefs.levelMode(ctx))
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            Icons.Rounded.Tune, null, tint = Palette.Sub,
-            modifier = Modifier.padding(start = 12.dp).size(20.dp),
-        )
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text("Even sound", color = Palette.Text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-            Text(
-                when {
-                    mode == Leveler.MODE_OFF -> "Original volume"
-                    mode == Leveler.MODE_NORMAL -> "Gentle levelling"
-                    else -> "Ads = programme level"
-                },
-                color = Palette.Sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF0E1428)).padding(3.dp),
-        ) {
-            listOf("Off", "Normal", "Strong").forEachIndexed { i, label ->
-                val on = i == mode
-                val bg by animateColorAsState(if (on) Palette.Gold else Color.Transparent, label = "seg")
-                val fg by animateColorAsState(if (on) Palette.OnGold else Palette.Sub, label = "segText")
-                Text(
-                    label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(bg)
-                        .clickable {
-                            if (i != mode) {
-                                mode = i
-                                Prefs.setLevelMode(ctx, i)
-                                RadioService.levelChanged(ctx)
-                            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StepButton(Icons.Rounded.Remove, "Volume down") { setVol(vol - 1) }
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(20.dp)).background(Palette.Track)
+                    .pointerInput(max) {
+                        detectTapGestures { o -> setVol((o.x / size.width * max).roundToInt()) }
+                    }
+                    .pointerInput(max) {
+                        detectHorizontalDragGestures { change, _ ->
+                            setVol((change.position.x / size.width * max).roundToInt())
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    }
+                    .semantics { contentDescription = "Volume $pct percent" },
+            ) {
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(frac.coerceIn(0f, 1f))
+                        .background(Brush.horizontalGradient(listOf(Palette.GoldLight, Palette.Orange)))
                 )
             }
+            Spacer(Modifier.width(12.dp))
+            StepButton(Icons.Rounded.Add, "Volume up") { setVol(vol + 1) }
         }
     }
 }
 
-// ------------------------------------------------------------------ about ----
 @Composable
-private fun AboutDialog(onDismiss: () -> Unit) {
-    val ctx = LocalContext.current
-    val version = remember {
-        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+private fun StepButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(CircleShape).background(Palette.Surface2)
+            .border(1.dp, Palette.Stroke, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, desc, tint = Palette.Text, modifier = Modifier.size(26.dp))
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Palette.Surface2,
-        titleContentColor = Palette.Text,
-        textContentColor = Palette.Sub,
-        title = { Text("AKASAVANI PHOENICX $version", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
-        text = {
-            Text(
-                "Live Akashvani (All India Radio) stations in one place, with favourites, " +
-                    "an in-app volume control and Even sound, which keeps ads and programmes " +
-                    "at the same loudness.\n\n" +
-                    "Unofficial app. Streams and the station list come from the public " +
-                    "Akashvani live page (akashvani.gov.in).\n\n" +
-                    "Made by Phoenicx · phoenicx.org",
-                fontSize = 14.sp,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("OK", color = Palette.Gold) }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                runCatching {
-                    ctx.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://phoenicx.org"))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }
-            }) { Text("phoenicx.org", color = Palette.Gold) }
-        },
-    )
 }

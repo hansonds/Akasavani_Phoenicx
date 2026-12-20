@@ -13,6 +13,7 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /** Even sound modes, shared by the UI, settings and the player. */
 object Leveler {
@@ -28,25 +29,31 @@ object Leveler {
 }
 
 /**
- * Even sound: a broadcast-style loudness leveller that sits in the player's
- * audio path and sees every sample before it reaches the speaker.
+ * The app's sound engine. It sits in the player's audio path and sees every
+ * sample before it reaches the speaker.
  *
+ * Clear voice (AM stations): a gentle high-pass at 80 Hz removes hum and
+ * rumble, and a smooth 6.8 kHz low-pass removes the hiss and the crackly
+ * "kirukiruppu" artefacts of low-bitrate AM streams, which carry no useful
+ * sound above that anyway.
+ *
+ * Even sound:
  * 1. Measures loudness the way the ITU-R BS.1770 standard does (K-weighting,
  *    400 ms windows, gated 3 s short-term loudness), so the gaps between
  *    words do not count as "quiet".
  * 2. Slowly moves the gain so everything plays at one target loudness:
  *    quiet talk is lifted, loud ads are turned down.
  * 3. Looks 1 second ahead, so it turns an ad down before it is heard.
- * 4. A peak limiter at -1 dBFS stops any clipping.
  *
- * In a test with talk at -30, ads at -12/-13 and music at -22 LUFS (18 dB
- * apart), Strong kept every part within 0.7 dB of the others, and an ad
- * start was at most 1.3 dB above the target.
+ * Output: a smooth look-ahead peak limiter (5 ms) that lowers the level just
+ * before a peak instead of chopping it, so loud parts stay clean, with a soft
+ * clipper as a last safety net.
  */
 @OptIn(UnstableApi::class)
 class LoudnessProcessor : BaseAudioProcessor() {
 
     @Volatile var mode: Int = Leveler.MODE_STRONG
+    @Volatile var smooth: Boolean = false
 
     private var channels = 0
     private var sampleRate = 0
@@ -58,6 +65,11 @@ class LoudnessProcessor : BaseAudioProcessor() {
     private val kb = DoubleArray(6)
     private val ka = DoubleArray(4)
     private val kz = DoubleArray(4)
+
+    // Clear-voice filters: high-pass 80 Hz + 4th-order Butterworth low-pass 6.8 kHz.
+    private val cb = DoubleArray(9)
+    private val ca = DoubleArray(6)
+    private var cz = DoubleArray(0)
 
     // Loudness history.
     private val blocks = DoubleArray(4)       // last four 100 ms blocks -> 400 ms window
@@ -71,13 +83,22 @@ class LoudnessProcessor : BaseAudioProcessor() {
     private var gainLin = 1.0
     private var gainStep = 0.0
 
-    // Look-ahead delay line.
+    // 1 s look-ahead delay line for Even sound.
     private var delay = FloatArray(0)
     private var delayFrames = 0
     private var delayPos = 0
 
-    // Limiter.
-    private var lim = 1.0
+    // 5 ms look-ahead limiter.
+    private var limFrames = 1
+    private var limBuf = FloatArray(0)
+    private var limPos = 0
+    private var limFrame = 0L
+    private var dqIdx = LongArray(0)
+    private var dqVal = DoubleArray(0)
+    private var dqHead = 0
+    private var dqSize = 0
+    private var limEnv = 1.0
+    private var limAttack = 0.0
     private var limRelease = 0.0
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -93,14 +114,28 @@ class LoudnessProcessor : BaseAudioProcessor() {
             sampleRate = fmt.sampleRate
             channels = fmt.channelCount
             blockFrames = maxOf(1, sampleRate / 10)
-            delayFrames = sampleRate          // 1 second look-ahead
+            delayFrames = sampleRate
             delay = FloatArray(delayFrames * channels)
-            limRelease = exp(-1.0 / (0.08 * sampleRate))
+            limFrames = maxOf(1, sampleRate / 200)
+            limBuf = FloatArray(limFrames * channels)
+            dqIdx = LongArray(limFrames + 2)
+            dqVal = DoubleArray(limFrames + 2)
+            cz = DoubleArray(channels * 6)
+            limAttack = 1 - exp(-1.0 / (0.0015 * sampleRate))
+            limRelease = 1 - exp(-1.0 / (0.15 * sampleRate))
             designKWeighting(sampleRate.toDouble())
+            designClearVoice(sampleRate.toDouble())
         } else {
             delay.fill(0f)
+            limBuf.fill(0f)
+            cz.fill(0.0)
         }
         delayPos = 0
+        limPos = 0
+        limFrame = 0
+        dqHead = 0
+        dqSize = 0
+        limEnv = 1.0
         kz.fill(0.0)
         frameInBlock = 0
         blockEnergy = 0.0
@@ -109,7 +144,6 @@ class LoudnessProcessor : BaseAudioProcessor() {
         windowPos = 0
         gainLin = 10.0.pow(gainDb / 20)
         gainStep = 0.0
-        lim = 1.0
     }
 
     override fun onReset() {
@@ -128,50 +162,94 @@ class LoudnessProcessor : BaseAudioProcessor() {
         val ch = channels
         val frames = size / (2 * ch)
         val bypass = mode == Leveler.MODE_OFF
+        val clean = smooth
+        val x = DoubleArray(ch)
         var pos = start
-        val inv = 1.0 / ch
         for (f in 0 until frames) {
-            // --- sidechain: mono mix through K-weighting -------------------
+            // --- read input, optional clear-voice filtering -------------------
             var mono = 0.0
-            for (c in 0 until ch) mono += inputBuffer.getShort(pos + 2 * c) / 32768.0
-            mono *= inv
-            var x = mono
-            var y = kb[0] * x + kz[0]
-            kz[0] = kb[1] * x - ka[0] * y + kz[1]
-            kz[1] = kb[2] * x - ka[1] * y
-            x = y
-            y = kb[3] * x + kz[2]
-            kz[2] = kb[4] * x - ka[2] * y + kz[3]
-            kz[3] = kb[5] * x - ka[3] * y
+            for (c in 0 until ch) {
+                var v = inputBuffer.getShort(pos + 2 * c) / 32768.0
+                if (clean) v = clearVoice(v, c)
+                x[c] = v
+                mono += v
+            }
+            mono /= ch
+
+            // --- sidechain: K-weighted loudness ---------------------------------
+            var y = kb[0] * mono + kz[0]
+            kz[0] = kb[1] * mono - ka[0] * y + kz[1]
+            kz[1] = kb[2] * mono - ka[1] * y
+            val k1 = y
+            y = kb[3] * k1 + kz[2]
+            kz[2] = kb[4] * k1 - ka[2] * y + kz[3]
+            kz[3] = kb[5] * k1 - ka[3] * y
             blockEnergy += y * y
 
-            // --- delayed output with gain + limiter -----------------------
+            // --- Even sound gain on the 1 s delayed signal -------------------
             val g = if (bypass) 1.0 else gainLin
+            val dBase = delayPos * ch
+            val lBase = limPos * ch
             var peak = 0.0
-            val base = delayPos * ch
             for (c in 0 until ch) {
-                val d = delay[base + c] * g
-                if (abs(d) > peak) peak = abs(d)
-            }
-            if (!bypass && peak * lim > CEILING) lim = CEILING / peak
-            val total = if (bypass) 1.0 else g * lim
-            for (c in 0 until ch) {
-                val s = inputBuffer.getShort(pos + 2 * c)
-                val o = (delay[base + c] * total * 32767.0).toInt().coerceIn(-32768, 32767)
-                out.putShort(o.toShort())
-                delay[base + c] = s / 32768f
+                val v = delay[dBase + c] * g
+                delay[dBase + c] = x[c].toFloat()
+                if (abs(v) > peak) peak = abs(v)
+                // swap into the limiter's 5 ms look-ahead line
+                val oldest = limBuf[lBase + c]
+                limBuf[lBase + c] = v.toFloat()
+                x[c] = oldest.toDouble()      // reuse x[] for the sample leaving the limiter
             }
             delayPos++
             if (delayPos == delayFrames) delayPos = 0
-            lim = 1.0 - (1.0 - lim) * limRelease
-            gainLin += gainStep
 
+            // --- look-ahead limiter: sliding minimum of the gain needed --------
+            val need = if (peak > CEILING) CEILING / peak else 1.0
+            while (dqSize > 0 && dqVal[(dqHead + dqSize - 1) % dqVal.size] >= need) dqSize--
+            dqIdx[(dqHead + dqSize) % dqIdx.size] = limFrame
+            dqVal[(dqHead + dqSize) % dqVal.size] = need
+            dqSize++
+            while (dqIdx[dqHead] < limFrame - limFrames) { dqHead = (dqHead + 1) % dqIdx.size; dqSize-- }
+            val target = dqVal[dqHead]
+            limEnv += (target - limEnv) * (if (target < limEnv) limAttack else limRelease)
+            limFrame++
+            limPos++
+            if (limPos == limFrames) limPos = 0
+
+            for (c in 0 until ch) {
+                val o = softClip(x[c] * limEnv)
+                out.putShort((o * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+            }
+
+            gainLin += gainStep
             frameInBlock++
             if (frameInBlock == blockFrames) endOfBlock()
             pos += 2 * ch
         }
         inputBuffer.position(end)
         out.flip()
+    }
+
+    private fun clearVoice(input: Double, c: Int): Double {
+        var v = input
+        val z = c * 6
+        for (s in 0 until 3) {
+            val b = s * 3
+            val a = s * 2
+            val zi = z + s * 2
+            val o = cb[b] * v + cz[zi]
+            cz[zi] = cb[b + 1] * v - ca[a] * o + cz[zi + 1]
+            cz[zi + 1] = cb[b + 2] * v - ca[a + 1] * o
+            v = o
+        }
+        return v
+    }
+
+    private fun softClip(v: Double): Double {
+        val a = abs(v)
+        if (a <= CEILING) return v
+        val r = CEILING + (1 - CEILING) * tanh((a - CEILING) / (1 - CEILING))
+        return if (v < 0) -r else r
     }
 
     private fun endOfBlock() {
@@ -204,9 +282,9 @@ class LoudnessProcessor : BaseAudioProcessor() {
                 val st = lufs(sum / cnt)
 
                 val strong = m == Leveler.MODE_STRONG
-                val boost = if (strong) 18.0 else 10.0
+                val boost = if (strong) 15.0 else 9.0
                 val cut = if (strong) 24.0 else 14.0
-                val up = (if (strong) 12.0 else 4.0) * 0.1     // dB per 100 ms
+                val up = (if (strong) 10.0 else 4.0) * 0.1     // dB per 100 ms
                 val down = (if (strong) 60.0 else 40.0) * 0.1
                 val eff = maxOf(st, mom - MARGIN, lufs(blk) - MARGIN - 3.0)
                 val desired = (TARGET - eff).coerceIn(-cut, boost)
@@ -222,7 +300,6 @@ class LoudnessProcessor : BaseAudioProcessor() {
 
     /** ITU-R BS.1770 K-weighting for any sample rate (high shelf + high pass). */
     private fun designKWeighting(fs: Double) {
-        // Stage 1: high shelf, +4 dB at 1500 Hz.
         val a = 10.0.pow(4.0 / 40)
         var w0 = 2 * Math.PI * 1500.0 / fs
         var al = sin(w0) / (2 * (1 / sqrt(2.0)))
@@ -234,7 +311,6 @@ class LoudnessProcessor : BaseAudioProcessor() {
         kb[2] = a * ((a + 1) + (a - 1) * c - 2 * sa * al) / a0
         ka[0] = 2 * ((a - 1) - (a + 1) * c) / a0
         ka[1] = ((a + 1) - (a - 1) * c - 2 * sa * al) / a0
-        // Stage 2: high pass at 38 Hz.
         w0 = 2 * Math.PI * 38.0 / fs
         al = sin(w0) / (2 * 0.5)
         c = cos(w0)
@@ -246,8 +322,31 @@ class LoudnessProcessor : BaseAudioProcessor() {
         ka[3] = (1 - al) / a0
     }
 
+    /** High-pass 80 Hz (Q 0.707) + two low-pass stages making a 4th-order Butterworth at 6.8 kHz. */
+    private fun designClearVoice(fs: Double) {
+        fun set(stage: Int, hp: Boolean, f: Double, q: Double) {
+            val fc = minOf(f, fs * 0.45)
+            val w0 = 2 * Math.PI * fc / fs
+            val al = sin(w0) / (2 * q)
+            val c = cos(w0)
+            val a0 = 1 + al
+            val b = stage * 3
+            val a = stage * 2
+            if (hp) {
+                cb[b] = (1 + c) / 2 / a0; cb[b + 1] = -(1 + c) / a0; cb[b + 2] = (1 + c) / 2 / a0
+            } else {
+                cb[b] = (1 - c) / 2 / a0; cb[b + 1] = (1 - c) / a0; cb[b + 2] = (1 - c) / 2 / a0
+            }
+            ca[a] = -2 * c / a0
+            ca[a + 1] = (1 - al) / a0
+        }
+        set(0, true, 80.0, 0.7071)
+        set(1, false, 6800.0, 0.5412)
+        set(2, false, 6800.0, 1.3066)
+    }
+
     private companion object {
-        const val TARGET = -18.0         // LUFS
+        const val TARGET = -20.0         // LUFS: leaves headroom so the limiter rarely works
         const val MARGIN = 6.0
         const val GATE_LUFS = -50.0
         val GATE_ENERGY = 10.0.pow((GATE_LUFS + 0.691) / 10)

@@ -25,11 +25,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -80,7 +82,7 @@ class RadioService : Service() {
 
         fun stop(c: Context) = send(c, Intent(c, RadioService::class.java).setAction(ACTION_STOP))
 
-        fun levelChanged(c: Context) {
+        fun soundSettingsChanged(c: Context) {
             if (PlayerState.ui.value.active) {
                 send(c, Intent(c, RadioService::class.java).setAction(ACTION_LEVEL))
             }
@@ -127,7 +129,7 @@ class RadioService : Service() {
             )
             ACTION_STOP -> stopPlayback()
             ACTION_TOGGLE -> if (PlayerState.ui.value.active) stopPlayback() else resumeLast()
-            ACTION_LEVEL -> loudness.mode = Prefs.levelMode(this)
+            ACTION_LEVEL -> applySoundSettings()
             else -> if (PlayerState.ui.value.status == Status.IDLE) stopPlayback()
         }
         return START_NOT_STICKY
@@ -170,7 +172,17 @@ class RadioService : Service() {
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(20000)
         val p = ExoPlayer.Builder(this, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(http)
+                    // Retry failed segment downloads more before giving up (weak mobile data).
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(8))
+            )
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    // Keep more audio buffered so short network drops do not break the sound.
+                    .setBufferDurationsMs(30_000, 90_000, 3_000, 8_000)
+                    .build()
+            )
             .setAudioAttributes(
                 androidx.media3.common.AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -222,11 +234,22 @@ class RadioService : Service() {
     private fun startStream() {
         main.removeCallbacks(retryRunnable)
         try {
-            loudness.mode = Prefs.levelMode(this)
+            applySoundSettings()
             val p = player ?: buildPlayer().also { player = it }
-            val item = MediaItem.Builder().setUri(curUrl).apply {
-                if (curUrl.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8)
-            }.build()
+            val item = MediaItem.Builder().setUri(curUrl)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        // Never speed up or slow down live audio to chase the live edge:
+                        // that time-stretching makes the voice warble and stutter.
+                        .setMinPlaybackSpeed(1f)
+                        .setMaxPlaybackSpeed(1f)
+                        // Stay further behind live, so there is always audio buffered.
+                        .setTargetOffsetMs(30_000)
+                        .build()
+                )
+                .apply {
+                    if (curUrl.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8)
+                }.build()
             setState(Status.BUFFERING)
             p.setMediaItem(item)
             p.prepare()
@@ -234,6 +257,13 @@ class RadioService : Service() {
         } catch (e: Exception) {
             scheduleRetry("Cannot open stream")
         }
+    }
+
+    /** Even sound mode, plus the clean-voice filter for AM stations. */
+    private fun applySoundSettings() {
+        loudness.mode = Prefs.levelMode(this)
+        val isFm = Station("", curName, curUrl, "", "").isFmBand
+        loudness.smooth = Prefs.clearAm(this) && !isFm
     }
 
     private fun scheduleRetry(why: String) {

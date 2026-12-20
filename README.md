@@ -15,6 +15,10 @@ Android app for live Akashvani (All India Radio): every station on
   looks 1 second ahead and turns ads down before you hear them, lifts quiet talk,
   and has a -1 dBFS peak limiter. In testing, an 18 dB jump between talk and ads
   came out within 1 dB.
+- **Clear voice for AM stations**: removes hum, hiss and crackle (80 Hz high-pass, 6.8 kHz low-pass).
+- Smooth look-ahead peak limiter, no time-stretching of live audio, large network buffer.
+- **Settings** page (gear icon) for Even sound, Clear voice and station-list update, so nothing changes by accident.
+- Big, easy volume control with − / + buttons.
 - Playback by Media3 ExoPlayer (reliable HLS, handles calls and headphone unplugging).
 - Written in **Kotlin** with **Jetpack Compose** (Material 3).
 - **Always-current links**: the station list refreshes from the official live page

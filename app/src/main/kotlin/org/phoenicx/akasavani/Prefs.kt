@@ -12,6 +12,7 @@ object Prefs {
     private const val LAST = "last_station"
     private const val SEEDED = "favs_seeded"
     private const val AUTO_UNDONE = "auto_favs_undone"
+    private const val CLEAR_AM = "clear_am"
 
     private fun sp(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -48,6 +49,10 @@ object Prefs {
 
     fun levelMode(c: Context): Int = sp(c).getInt(MODE, Leveler.MODE_STRONG)
     fun setLevelMode(c: Context, m: Int) = sp(c).edit { putInt(MODE, m) }
+
+    /** Smooth/clean filter for AM stations (on by default). */
+    fun clearAm(c: Context): Boolean = sp(c).getBoolean(CLEAR_AM, true)
+    fun setClearAm(c: Context, on: Boolean) = sp(c).edit { putBoolean(CLEAR_AM, on) }
 
     fun lastStation(c: Context): String = sp(c).getString(LAST, "").orEmpty()
     fun setLastStation(c: Context, key: String) = sp(c).edit { putString(LAST, key) }

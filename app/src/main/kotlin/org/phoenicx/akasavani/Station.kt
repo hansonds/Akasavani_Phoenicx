@@ -27,6 +27,10 @@ data class Station(
     val isNational: Boolean
         get() = state.equals("NATIONAL", true) || name.lowercase(Locale.ROOT).contains("news")
 
+    /** True for FM stations; everything else is treated as AM (medium wave). */
+    val isFmBand: Boolean
+        get() = key in MALAYALAM_FM || (key !in MALAYALAM_AM && isFm)
+
     /** Band shown in the Malayalam tab. */
     val malayalamBand: String
         get() = when {
